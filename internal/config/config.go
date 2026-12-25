@@ -89,7 +89,7 @@ func Load(path string) (*Config, error) {
 		MaxRetries:        5,
 		RequestTimeout:    Duration{5 * time.Minute},
 		MetricsInterval:   Duration{30 * time.Second},
-		UserAgent:         "polyglot-pipeline-fetcher/0.2 (learning project)",
+		UserAgent:         "polyglot-pipeline-fetcher/0.1.0 (learning project)",
 		MinFreeGB:         10,
 		MaxDataGB:         20,
 		DiskCheckInterval: Duration{10 * time.Second},

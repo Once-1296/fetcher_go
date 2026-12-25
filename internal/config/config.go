@@ -52,6 +52,9 @@ type Source struct {
 	RotateBytes  int64    `json:"rotate_bytes,omitempty"`
 	IdleTimeout  Duration `json:"idle_timeout,omitzero"`
 	OnceDuration Duration `json:"once_duration,omitzero"`
+	// jetstream: resume at most this far back. Older cursors are clamped (the gap is
+	// skipped) so a long downtime doesn't replay hours at link speed. 0 = no cap.
+	MaxReplay Duration `json:"max_replay,omitzero"`
 
 	// Per-source request budget. 0 means use Config.DefaultRatePerSec.
 	RatePerSec float64 `json:"rate_per_sec,omitempty"`

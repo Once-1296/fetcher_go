@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strconv"
@@ -15,7 +16,8 @@ import (
 // Jetstream consumes Bluesky's JSON firehose over WebSocket
 // (wss://jetstream2.us-east.bsky.network/subscribe). It resumes with
 // ?cursor=<time_us>, rewound a few seconds as the Jetstream docs advise. The
-// overlap re-delivers a few events, and the encoder dedupes them (did + time_us).
+// overlap re-delivers a few events, and the encoder dedupes them by payload hash.
+// max_replay caps how far back a stale cursor may resume.
 type Jetstream struct{ cfg config.Source }
 
 func (j *Jetstream) Name() string                      { return j.cfg.Name }
@@ -23,13 +25,27 @@ func (j *Jetstream) Run(ctx context.Context, env *Env) { runStream(ctx, env, j.c
 
 const jetstreamRewind = 5 * time.Second
 
+// clampCursor limits a time_us cursor to at most maxReplay before now (0 = no limit).
+func clampCursor(us int64, now time.Time, maxReplay time.Duration) int64 {
+	if maxReplay <= 0 {
+		return us
+	}
+	return max(us, now.Add(-maxReplay).UnixMicro())
+}
+
 func (j *Jetstream) dial(ctx context.Context, env *Env, cursor string) (streamConn, error) {
 	params := maps.Clone(j.cfg.Params)
 	if params == nil {
 		params = map[string][]string{}
 	}
 	if us, err := strconv.ParseInt(cursor, 10, 64); err == nil && us > 0 {
-		params["cursor"] = []string{strconv.FormatInt(us-jetstreamRewind.Microseconds(), 10)}
+		us -= jetstreamRewind.Microseconds()
+		if c := clampCursor(us, time.Now(), j.cfg.MaxReplay.Duration); c != us {
+			slog.Warn("replay capped", "source", j.cfg.Name, "max_replay", j.cfg.MaxReplay.Duration.String(),
+				"skipped", (time.Duration(c-us) * time.Microsecond).String())
+			us = c
+		}
+		params["cursor"] = []string{strconv.FormatInt(us, 10)}
 	}
 	u, err := withParams(j.cfg.URL, params)
 	if err != nil {

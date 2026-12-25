@@ -75,15 +75,15 @@ func runStream(ctx context.Context, env *Env, cfg config.Source, dial dialStream
 			}
 		}
 		started := time.Now()
-		err := streamOnce(ctx, env, cfg, dial, rot, &cursor)
+		n, err := streamOnce(ctx, env, cfg, dial, rot, &cursor)
 		if ctx.Err() != nil {
 			return
 		}
 		if errors.Is(err, errPaused) {
 			continue
 		}
-		if time.Since(started) > time.Minute {
-			delay = time.Second // a healthy session resets the backoff
+		if healthySession(time.Since(started), n) {
+			delay = time.Second
 		}
 		m.Reconnects.Add(1)
 		slog.Warn("stream disconnected", "source", cfg.Name, "err", err, "retry_in", delay.String())
@@ -96,13 +96,21 @@ func runStream(ctx context.Context, env *Env, cfg config.Source, dial dialStream
 	}
 }
 
-func streamOnce(ctx context.Context, env *Env, cfg config.Source, dial dialStream, rot *stage.Rotator, cursor *string) error {
+// healthySession reports whether a session earns a backoff reset: it lasted a
+// minute, or it delivered events for a few seconds. During a cursor replay the
+// server drops fast readers every ~40-70 s; those sessions made progress, and
+// escalating to a 1 min backoff would stall the catch-up for no reason.
+func healthySession(d time.Duration, events int) bool {
+	return d > time.Minute || (events > 0 && d >= 5*time.Second)
+}
+
+func streamOnce(ctx context.Context, env *Env, cfg config.Source, dial dialStream, rot *stage.Rotator, cursor *string) (n int, err error) {
 	m := env.Metrics.Source(cfg.Name)
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	conn, err := dial(sctx, env, *cursor)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer conn.Close()
 	slog.Info("stream connected", "source", cfg.Name)
@@ -134,8 +142,9 @@ func streamOnce(ctx context.Context, env *Env, cfg config.Source, dial dialStrea
 		case ev := <-events:
 			idle.Reset(cfg.IdleTimeout.Duration)
 			if err := rot.Write(ev.cursor, ev.recvNs, ev.payload); err != nil {
-				return fmt.Errorf("staging: %w", err)
+				return n, fmt.Errorf("staging: %w", err)
 			}
+			n++
 			if ev.cursor != "" {
 				*cursor = ev.cursor
 			}
@@ -143,18 +152,18 @@ func streamOnce(ctx context.Context, env *Env, cfg config.Source, dial dialStrea
 				m.LastEventNs.Store(ev.upstreamNs)
 			}
 		case err := <-errc:
-			return err
+			return n, err
 		case <-tick.C:
 			if err := rot.Tick(); err != nil {
-				return fmt.Errorf("staging: %w", err)
+				return n, fmt.Errorf("staging: %w", err)
 			}
 			if env.Guard.Paused() {
-				return errPaused
+				return n, errPaused
 			}
 		case <-idle.C:
-			return fmt.Errorf("no data for %s", cfg.IdleTimeout.Duration)
+			return n, fmt.Errorf("no data for %s", cfg.IdleTimeout.Duration)
 		case <-ctx.Done():
-			return ctx.Err()
+			return n, ctx.Err()
 		}
 	}
 }

@@ -39,7 +39,7 @@ func TestSSEStreamParsesRotatesAndResumes(t *testing.T) {
 		fmt.Fprint(w, ": keep-alive comment\n\n")
 		fmt.Fprint(w, "event: message\nid: [{\"offset\":1}]\ndata: {\"timestamp\":1700000000,\"a\":1}\n\n")
 		fmt.Fprint(w, "id: [{\"offset\":2}]\ndata: {\"meta\":{\"domain\":\"canary\"}}\n\n") // dropped
-		fmt.Fprint(w, "id: [{\"offset\":3}]\ndata: {\"b\":\ndata:  2}\n\n")                   // multi-line data
+		fmt.Fprint(w, "id: [{\"offset\":3}]\ndata: {\"b\":\ndata:  2}\n\n")                 // multi-line data
 		fl.Flush()
 		<-r.Context().Done()
 	}))
@@ -93,5 +93,37 @@ func TestScanInt(t *testing.T) {
 	}
 	if scanInt([]byte(`{}`), `"time_us":`) != 0 {
 		t.Fatal("missing key should be 0")
+	}
+}
+
+func TestHealthySessionResetsBackoffOnProgress(t *testing.T) {
+	for _, c := range []struct {
+		d      time.Duration
+		events int
+		want   bool
+	}{
+		{2 * time.Minute, 0, true},      // long session, even if idle
+		{45 * time.Second, 90000, true}, // replay session dropped by the server
+		{2 * time.Second, 10, false},    // connect-then-drop: keep backing off
+		{30 * time.Second, 0, false},    // connected but nothing arrived
+	} {
+		if got := healthySession(c.d, c.events); got != c.want {
+			t.Errorf("healthySession(%s, %d) = %v, want %v", c.d, c.events, got, c.want)
+		}
+	}
+}
+
+func TestClampCursorCapsReplay(t *testing.T) {
+	now := time.UnixMicro(10_000_000_000_000)
+	old := now.Add(-12 * time.Hour).UnixMicro()
+	recent := now.Add(-10 * time.Minute).UnixMicro()
+	if got, want := clampCursor(old, now, time.Hour), now.Add(-time.Hour).UnixMicro(); got != want {
+		t.Errorf("old cursor: got %d, want %d", got, want)
+	}
+	if got := clampCursor(recent, now, time.Hour); got != recent {
+		t.Errorf("recent cursor changed: %d → %d", recent, got)
+	}
+	if got := clampCursor(old, now, 0); got != old {
+		t.Errorf("max_replay 0 must not clamp")
 	}
 }
